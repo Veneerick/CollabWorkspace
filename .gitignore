@@ -1,0 +1,22 @@
+# .NET build output
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+# Node / Tailwind
+node_modules/
+
+# Generated Tailwind CSS (rebuilt by `dotnet build` or `npm run css`)
+wwwroot/app.css
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Editor settings (keep launch.json and tasks.json if you want to share them)
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
