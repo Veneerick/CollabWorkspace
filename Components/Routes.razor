@@ -1,0 +1,11 @@
+@using CollabWorkspace.Components.Layout
+<Router AppAssembly="typeof(Program).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)" />
+    </Found>
+    <NotFound>
+        <MainLayout>
+            <div class="p-6">Not found. <a href="/" class="underline">Back</a></div>
+        </MainLayout>
+    </NotFound>
+</Router>

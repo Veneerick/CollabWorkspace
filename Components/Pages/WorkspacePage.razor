@@ -1,0 +1,383 @@
+@page "/w/{Id}"
+@implements IAsyncDisposable
+@inject WorkspaceService Svc
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>@(ws?.Name ?? "Workspace")</PageTitle>
+
+@if (ws is null)
+{
+    <div class="p-6">
+        No workspace with code <span class="font-mono">@Id</span>.
+        <a href="/" class="underline ml-2">Back</a>
+    </div>
+}
+else if (me is null)
+{
+    <div class="max-w-sm mx-auto mt-24 w-full p-6 border border-neutral-800 bg-neutral-900 space-y-3">
+        <div class="text-neutral-400">Joining <span class="text-neutral-100">@ws.Name</span></div>
+        <form @onsubmit="JoinNow" @onsubmit:preventDefault class="space-y-2">
+            <input @bind="joinName" @bind:event="oninput" maxlength="24" placeholder="your name" autofocus
+                   class="w-full bg-neutral-950 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400" />
+            <button type="submit" disabled="@string.IsNullOrWhiteSpace(joinName)"
+                    class="w-full border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
+                Join
+            </button>
+        </form>
+    </div>
+}
+else
+{
+    <header class="flex items-center gap-4 h-10 px-3 border-b border-neutral-800 bg-neutral-900 shrink-0">
+        <a href="/" class="font-semibold tracking-tight hover:text-white">collab</a>
+        <span class="text-neutral-600">/</span>
+        <span>@ws.Name</span>
+        <span class="font-mono text-neutral-500 text-xs">@ws.Id</span>
+        <div class="flex-1"></div>
+        <button @onclick="CopyLink" class="border border-neutral-700 px-2 py-0.5 text-xs hover:bg-neutral-800">
+            @(copied ? "copied" : "copy invite link")
+        </button>
+        <span class="text-xs text-neutral-500">@people.Count online</span>
+    </header>
+
+    <div class="flex flex-1 min-h-0">
+
+        @* ---------------- Left: files + people ---------------- *@
+        <aside class="w-56 shrink-0 border-r border-neutral-800 bg-neutral-900 flex flex-col min-h-0">
+            <div class="px-3 py-2 text-xs uppercase text-neutral-500">Files</div>
+            <ul class="overflow-auto min-h-0 flex-1">
+                @foreach (var f in files)
+                {
+                    <li class="@(f.Id == activeFileId ? "bg-neutral-800" : "hover:bg-neutral-800/60") flex items-center group">
+                        @if (renamingId == f.Id)
+                        {
+                            <form @onsubmit="CommitRename" @onsubmit:preventDefault class="flex-1 px-1 py-1">
+                                <input @bind="renameValue" @bind:event="oninput" @onkeydown="RenameKey" autofocus
+                                       class="w-full bg-neutral-950 border border-neutral-600 px-1 py-0.5 outline-none font-mono text-xs" />
+                            </form>
+                        }
+                        else
+                        {
+                            <button @onclick="() => SelectFile(f.Id)" class="flex-1 text-left px-3 py-1.5 truncate font-mono text-xs">
+                                @f.Name
+                            </button>
+                            <span class="hidden group-hover:flex pr-2 gap-2 text-[11px] text-neutral-500">
+                                <button @onclick="() => StartRename(f)" class="hover:text-neutral-200">ren</button>
+                                @if (confirmDeleteId == f.Id)
+                                {
+                                    <button @onclick="() => DeleteFile(f.Id)" class="text-red-400 hover:text-red-300">sure?</button>
+                                }
+                                else
+                                {
+                                    <button @onclick="() => confirmDeleteId = f.Id" class="hover:text-neutral-200">del</button>
+                                }
+                            </span>
+                        }
+                    </li>
+                }
+            </ul>
+            <form @onsubmit="AddFile" @onsubmit:preventDefault class="border-t border-neutral-800 p-2 space-y-1">
+                <div class="flex gap-1">
+                    <input @bind="newFileName" @bind:event="oninput" placeholder="new file name"
+                           class="min-w-0 flex-1 bg-neutral-950 border border-neutral-700 px-2 py-1 outline-none focus:border-neutral-400 font-mono text-xs" />
+                    <button type="submit" class="border border-neutral-700 px-2 hover:bg-neutral-800">+</button>
+                </div>
+                @if (!string.IsNullOrEmpty(fileError))
+                {
+                    <div class="text-red-400 text-xs">@fileError</div>
+                }
+            </form>
+
+            <div class="px-3 py-2 text-xs uppercase text-neutral-500 border-t border-neutral-800">People</div>
+            <ul class="max-h-48 overflow-auto pb-2">
+                @foreach (var p in people)
+                {
+                    <li class="px-3 py-1 flex items-center gap-2">
+                        <span class="inline-block w-2 h-2 shrink-0" style="background:@p.Color"></span>
+                        <span class="truncate">@p.Name@(p.Id == me.Id ? " (you)" : "")</span>
+                        <span class="ml-auto text-[11px] text-neutral-500 font-mono truncate">
+                            @if (p.ActiveFileId is not null)
+                            {
+                                @($"{FileName(p.ActiveFileId)} {p.Line}:{p.Col}")
+                            }
+                        </span>
+                    </li>
+                }
+            </ul>
+        </aside>
+
+        @* ---------------- Center: editor ---------------- *@
+        <main class="flex-1 min-w-0 flex flex-col">
+            @if (activeFileId is null)
+            {
+                <div class="p-6 text-neutral-500">No files. Create one on the left.</div>
+            }
+            else
+            {
+                <div class="flex items-center gap-3 h-8 px-3 border-b border-neutral-800 bg-neutral-900 shrink-0">
+                    <span class="font-mono text-xs">@FileName(activeFileId)</span>
+                    <div class="flex items-center gap-2 ml-2">
+                        @foreach (var p in people.Where(p => p.ActiveFileId == activeFileId && p.Id != me.Id))
+                        {
+                            <span class="flex items-center gap-1 text-xs text-neutral-400">
+                                <span class="inline-block w-2 h-2" style="background:@p.Color"></span>@p.Name
+                            </span>
+                        }
+                    </div>
+                    <div class="flex-1"></div>
+                    <button @onclick="DownloadActive" class="border border-neutral-700 px-2 py-0.5 text-xs hover:bg-neutral-800">download</button>
+                </div>
+                <div class="flex flex-1 min-h-0" @key="activeFileId">
+                    <pre @ref="gutter" class="m-0 w-12 shrink-0 pr-2 pt-2 pb-6 text-right overflow-hidden select-none whitespace-pre font-mono text-[13px] leading-5 text-neutral-600 bg-neutral-900 border-r border-neutral-800"></pre>
+                    <textarea @ref="ta" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off"
+                              class="editor flex-1 min-w-0 m-0 pt-2 pb-6 pl-3 border-0 outline-none resize-none bg-neutral-950 text-neutral-100 font-mono text-[13px] leading-5"></textarea>
+                </div>
+            }
+        </main>
+
+        @* ---------------- Right: chat ---------------- *@
+        <aside class="w-72 shrink-0 border-l border-neutral-800 bg-neutral-900 flex flex-col min-h-0">
+            <div class="px-3 py-2 text-xs uppercase text-neutral-500">Chat</div>
+            <div @ref="chatBox" class="flex-1 min-h-0 overflow-auto px-3 space-y-1">
+                @foreach (var m in chat)
+                {
+                    <div class="break-words">
+                        <span style="color:@m.AuthorColor">@m.AuthorName</span>
+                        <span class="text-neutral-300">@m.Text</span>
+                    </div>
+                }
+            </div>
+            <form @onsubmit="SendChat" @onsubmit:preventDefault class="border-t border-neutral-800 p-2 flex gap-1">
+                <input @bind="chatInput" @bind:event="oninput" placeholder="message"
+                       class="min-w-0 flex-1 bg-neutral-950 border border-neutral-700 px-2 py-1 outline-none focus:border-neutral-400" />
+                <button type="submit" class="border border-neutral-700 px-2 hover:bg-neutral-800">send</button>
+            </form>
+        </aside>
+    </div>
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+    [SupplyParameterFromQuery] public string? Name { get; set; }
+
+    public record VerifyResult(long Version, string Hash);
+
+    private Workspace? ws;
+    private Participant? me;
+    private List<(string Id, string Name)> files = new();
+    private List<Participant> people = new();
+    private List<ChatMessage> chat = new();
+
+    private string? activeFileId, mountedFileId, renamingId, confirmDeleteId;
+    private string renameValue = "", newFileName = "", chatInput = "", joinName = "", fileError = "";
+    private bool copied, scrollChat;
+
+    private ElementReference ta, gutter, chatBox;
+    private IJSObjectReference? module;
+    private DotNetObjectReference<WorkspacePage>? self;
+
+    // ---------- lifecycle ----------
+    protected override void OnParametersSet()
+    {
+        ws ??= Svc.Get(Id);
+        if (ws is not null && me is null && !string.IsNullOrWhiteSpace(Name))
+            JoinAs(Name);
+    }
+
+    private void JoinNow() => JoinAs(joinName);
+
+    private void JoinAs(string name)
+    {
+        me = Svc.Join(ws!.Id, name);
+        if (me is null) return;
+        Svc.Changed += OnChanged;
+        files = Svc.FileList(ws.Id);
+        people = Svc.Participants(ws.Id);
+        chat = Svc.ChatLog(ws.Id);
+        activeFileId = me.ActiveFileId ?? files.FirstOrDefault().Id;
+        scrollChat = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (me is null || ws is null) return;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/editor.js");
+
+            if (activeFileId != mountedFileId)
+            {
+                mountedFileId = activeFileId;
+                if (activeFileId is not null && Svc.Snapshot(ws.Id, activeFileId) is { } snap)
+                {
+                    self ??= DotNetObjectReference.Create(this);
+                    await module.InvokeVoidAsync("mount", ta, gutter, self, snap.FileId, snap.Content, snap.Version);
+                }
+            }
+
+            if (scrollChat)
+            {
+                scrollChat = false;
+                await module.InvokeVoidAsync("scrollToEnd", chatBox);
+            }
+        }
+        catch (JSDisconnectedException) { }
+    }
+
+    // ---------- live updates from other participants ----------
+    private void OnChanged(WorkspaceChange c)
+    {
+        if (ws is null || c.WorkspaceId != ws.Id) return;
+        _ = InvokeAsync(async () =>
+        {
+            try { await HandleChange(c); }
+            catch (Exception) { /* circuit is going away */ }
+        });
+    }
+
+    private async Task HandleChange(WorkspaceChange c)
+    {
+        switch (c.Kind)
+        {
+            case ChangeKind.Edit:
+                if (c.Op is { } op && c.FileId == activeFileId && op.AuthorId != me?.Id
+                    && module is not null && mountedFileId == activeFileId)
+                {
+                    await module.InvokeVoidAsync("applyRemote", ta,
+                        new { version = op.Version, start = op.Start, del = op.Delete, ins = op.Insert, hash = c.Hash });
+                }
+                break;
+
+            case ChangeKind.Files:
+                files = Svc.FileList(ws!.Id);
+                if (renamingId is not null && files.All(f => f.Id != renamingId)) renamingId = null;
+                if (activeFileId is null || files.All(f => f.Id != activeFileId))
+                {
+                    activeFileId = files.FirstOrDefault().Id;
+                    Svc.SetActive(ws.Id, me!.Id, activeFileId);
+                }
+                people = Svc.Participants(ws.Id);
+                StateHasChanged();
+                break;
+
+            case ChangeKind.Presence:
+                people = Svc.Participants(ws!.Id);
+                StateHasChanged();
+                break;
+
+            case ChangeKind.Chat:
+                chat = Svc.ChatLog(ws!.Id);
+                scrollChat = true;
+                StateHasChanged();
+                break;
+        }
+    }
+
+    // ---------- called from editor.js ----------
+    [JSInvokable]
+    public EditAck SendEdit(string fileId, long baseVersion, int start, int del, string ins) =>
+        me is null || ws is null
+            ? new EditAck(false, 0, false, "")
+            : Svc.ApplyEdit(ws.Id, fileId, me.Id, baseVersion, start, del, ins);
+
+    [JSInvokable]
+    public FileSnapshot? Snapshot(string fileId) =>
+        ws is null ? null : Svc.Snapshot(ws.Id, fileId);
+
+    [JSInvokable]
+    public VerifyResult? Verify(string fileId) =>
+        ws is null || Svc.Snapshot(ws.Id, fileId) is not { } s ? null : new VerifyResult(s.Version, s.Hash);
+
+    [JSInvokable]
+    public void Cursor(int line, int col)
+    {
+        if (me is not null && ws is not null) Svc.SetCursor(ws.Id, me.Id, line, col);
+    }
+
+    // ---------- UI actions ----------
+    private string FileName(string? id) => files.FirstOrDefault(f => f.Id == id).Name ?? "";
+
+    private void SelectFile(string id)
+    {
+        confirmDeleteId = null;
+        if (id == activeFileId) return;
+        activeFileId = id;
+        Svc.SetActive(ws!.Id, me!.Id, id);
+    }
+
+    private void AddFile()
+    {
+        fileError = "";
+        if (string.IsNullOrWhiteSpace(newFileName)) return;
+        var f = Svc.AddFile(ws!.Id, newFileName);
+        if (f is null) { fileError = "Name is empty or already used."; return; }
+        newFileName = "";
+        SelectFile(f.Id);
+    }
+
+    private void StartRename((string Id, string Name) f)
+    {
+        renamingId = f.Id;
+        renameValue = f.Name;
+        confirmDeleteId = null;
+    }
+
+    private void RenameKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") renamingId = null;
+    }
+
+    private void CommitRename()
+    {
+        if (renamingId is not null) Svc.RenameFile(ws!.Id, renamingId, renameValue);
+        renamingId = null;
+    }
+
+    private void DeleteFile(string id)
+    {
+        confirmDeleteId = null;
+        Svc.DeleteFile(ws!.Id, id);
+    }
+
+    private void SendChat()
+    {
+        if (string.IsNullOrWhiteSpace(chatInput)) return;
+        Svc.PostChat(ws!.Id, me!.Id, chatInput);
+        chatInput = "";
+    }
+
+    private async Task CopyLink()
+    {
+        if (module is null) return;
+        await module.InvokeVoidAsync("copy", $"{Nav.BaseUri}w/{ws!.Id}");
+        copied = true;
+        StateHasChanged();
+        await Task.Delay(1500);
+        copied = false;
+    }
+
+    private async Task DownloadActive()
+    {
+        if (module is null || activeFileId is null) return;
+        var text = await module.InvokeAsync<string>("getText", ta);
+        await module.InvokeVoidAsync("download", FileName(activeFileId), text);
+    }
+
+    // ---------- cleanup ----------
+    public async ValueTask DisposeAsync()
+    {
+        Svc.Changed -= OnChanged;
+        if (ws is not null && me is not null) Svc.Leave(ws.Id, me.Id);
+        try
+        {
+            if (module is not null)
+            {
+                await module.InvokeVoidAsync("unmount", ta);
+                await module.DisposeAsync();
+            }
+        }
+        catch (Exception) { }
+        self?.Dispose();
+    }
+}

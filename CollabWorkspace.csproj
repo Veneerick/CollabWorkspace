@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- Build Tailwind CSS before compiling (skipped if node_modules is missing) -->
+  <Target Name="TailwindBuild" BeforeTargets="Build" Condition="Exists('node_modules')">
+    <Exec Command="npx tailwindcss -i ./Styles/input.css -o ./wwwroot/app.css --minify" />
+  </Target>
+
+</Project>

@@ -1,0 +1,11 @@
+{
+  "name": "collab-workspace",
+  "private": true,
+  "scripts": {
+    "css": "tailwindcss -i ./Styles/input.css -o ./wwwroot/app.css --minify",
+    "css:watch": "tailwindcss -i ./Styles/input.css -o ./wwwroot/app.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}

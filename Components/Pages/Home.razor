@@ -1,0 +1,122 @@
+@page "/"
+@implements IDisposable
+@inject WorkspaceService Svc
+@inject NavigationManager Nav
+
+<PageTitle>Workspaces</PageTitle>
+
+<header class="flex items-center h-10 px-4 border-b border-neutral-800 bg-neutral-900 shrink-0">
+    <span class="font-semibold tracking-tight">collab</span>
+</header>
+
+<main class="flex-1 overflow-auto">
+    <div class="max-w-3xl mx-auto p-6 space-y-8">
+
+        <section class="space-y-2">
+            <label class="block text-xs uppercase text-neutral-500">Your name</label>
+            <input @bind="name" @bind:event="oninput" maxlength="24" placeholder="e.g. alex"
+                   class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400" />
+        </section>
+
+        <section class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <form @onsubmit="Create" @onsubmit:preventDefault class="space-y-2">
+                <label class="block text-xs uppercase text-neutral-500">New workspace</label>
+                <input @bind="newName" @bind:event="oninput" maxlength="40" placeholder="workspace name"
+                       class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400" />
+                <button type="submit" disabled="@(!NameOk)"
+                        class="w-full border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
+                    Create
+                </button>
+            </form>
+
+            <form @onsubmit="JoinByCode" @onsubmit:preventDefault class="space-y-2">
+                <label class="block text-xs uppercase text-neutral-500">Join by code</label>
+                <input @bind="code" @bind:event="oninput" maxlength="12" placeholder="6-character code"
+                       class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400 font-mono" />
+                <button type="submit" disabled="@(!NameOk || string.IsNullOrWhiteSpace(code))"
+                        class="w-full border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
+                    Join
+                </button>
+                @if (!string.IsNullOrEmpty(error))
+                {
+                    <p class="text-red-400 text-xs">@error</p>
+                }
+            </form>
+        </section>
+
+        <section>
+            <h2 class="text-xs uppercase text-neutral-500 mb-2">Open workspaces</h2>
+            @if (list.Count == 0)
+            {
+                <p class="text-neutral-500">None yet.</p>
+            }
+            else
+            {
+                <table class="w-full border border-neutral-800">
+                    <thead class="bg-neutral-900 text-neutral-500 text-xs uppercase">
+                        <tr>
+                            <th class="text-left font-normal px-3 py-2">Name</th>
+                            <th class="text-left font-normal px-3 py-2">Code</th>
+                            <th class="text-right font-normal px-3 py-2">Files</th>
+                            <th class="text-right font-normal px-3 py-2">Online</th>
+                            <th class="w-16"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var w in list)
+                        {
+                            <tr class="border-t border-neutral-800">
+                                <td class="px-3 py-2">@w.Name</td>
+                                <td class="px-3 py-2 font-mono text-neutral-400">@w.Id</td>
+                                <td class="px-3 py-2 text-right">@w.Files</td>
+                                <td class="px-3 py-2 text-right">@w.Online</td>
+                                <td class="px-3 py-2 text-right">
+                                    <button disabled="@(!NameOk)" @onclick="() => Open(w.Id)"
+                                            class="underline disabled:opacity-40 disabled:no-underline">open</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+    </div>
+</main>
+
+@code {
+    private string name = "", newName = "", code = "", error = "";
+    private IReadOnlyList<WorkspaceSummary> list = Array.Empty<WorkspaceSummary>();
+
+    private bool NameOk => !string.IsNullOrWhiteSpace(name);
+
+    protected override void OnInitialized()
+    {
+        list = Svc.List();
+        Svc.Changed += OnChanged;
+    }
+
+    private void OnChanged(WorkspaceChange c)
+    {
+        if (c.Kind is ChangeKind.Edit or ChangeKind.Chat) return;
+        _ = InvokeAsync(() => { list = Svc.List(); StateHasChanged(); });
+    }
+
+    private void Create()
+    {
+        if (!NameOk) return;
+        var ws = Svc.CreateWorkspace(newName);
+        Open(ws.Id);
+    }
+
+    private void JoinByCode()
+    {
+        var ws = Svc.Get(code);
+        if (ws is null) { error = "No workspace with that code."; return; }
+        Open(ws.Id);
+    }
+
+    private void Open(string id) =>
+        Nav.NavigateTo($"/w/{id}?name={Uri.EscapeDataString(name.Trim())}");
+
+    public void Dispose() => Svc.Changed -= OnChanged;
+}
