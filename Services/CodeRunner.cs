@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace CollabWorkspace.Services;
 
-/// <summary>Runs a workspace file through a Judge0 server and publishes the result to everyone in the workspace.</summary>
+/// <summary>Runs a workspace file through a Judge0 server (the free public one at ce.judge0.com by default) and publishes the result to everyone in the workspace.</summary>
 public class CodeRunner
 {
     // Language ids for Judge0 CE 1.13.x. Extension -> (id, display name, Monaco language).
@@ -75,47 +75,75 @@ public class CodeRunner
             };
             using var resp = await _http.PostAsJsonAsync("submissions?base64_encoded=true&wait=true", body);
 
-            if (!resp.IsSuccessStatusCode)
+            if (resp.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+            {
+                result = Failed(started, "The code runner is busy (rate limit reached). Wait a few seconds and press Run again.");
+            }
+            else if (!resp.IsSuccessStatusCode)
             {
                 var detail = await resp.Content.ReadAsStringAsync();
                 result = Failed(started, $"Runner returned {(int)resp.StatusCode}. {Trim(detail)}");
             }
             else
             {
-                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                var root = doc.RootElement;
+                var json = await resp.Content.ReadAsStringAsync();
+                using var first = JsonDocument.Parse(json);
+                var root = first.RootElement;
 
-                var statusId = root.GetProperty("status").GetProperty("id").GetInt32();
-                var statusText = root.GetProperty("status").GetProperty("description").GetString() ?? "";
-                var time = root.TryGetProperty("time", out var t) && t.ValueKind == JsonValueKind.String
-                    ? t.GetString() + "s" : "";
-
-                var sb = new StringBuilder();
-                sb.Append(Decode(root, "compile_output"));
-                sb.Append(Decode(root, "stdout"));
-                sb.Append(Decode(root, "stderr"));
-                if (statusId != 3) sb.Append(Decode(root, "message"));
-
-                result = started with
+                // Some Judge0 servers ignore wait=true and only return a token: poll until it finishes.
+                JsonDocument? polled = null;
+                if (!IsFinished(root) && root.TryGetProperty("token", out var tokenEl) && tokenEl.GetString() is { } token)
                 {
-                    Running = false,
-                    Ok = statusId == 3,
-                    Status = statusText,
-                    Output = Trim(sb.ToString()),
-                    Time = time,
-                    At = DateTime.UtcNow,
-                };
+                    for (var i = 0; i < 25; i++)
+                    {
+                        await Task.Delay(1000);
+                        polled?.Dispose();
+                        using var pr = await _http.GetAsync($"submissions/{token}?base64_encoded=true");
+                        if (!pr.IsSuccessStatusCode) continue;
+                        polled = JsonDocument.Parse(await pr.Content.ReadAsStringAsync());
+                        if (IsFinished(polled.RootElement)) break;
+                    }
+                    if (polled is not null) root = polled.RootElement;
+                }
+
+                using (polled)
+                {
+                    var statusId = root.GetProperty("status").GetProperty("id").GetInt32();
+                    var statusText = root.GetProperty("status").GetProperty("description").GetString() ?? "";
+                    var time = root.TryGetProperty("time", out var t) && t.ValueKind == JsonValueKind.String
+                        ? t.GetString() + "s" : "";
+
+                    var sb = new StringBuilder();
+                    sb.Append(Decode(root, "compile_output"));
+                    sb.Append(Decode(root, "stdout"));
+                    sb.Append(Decode(root, "stderr"));
+                    if (statusId != 3) sb.Append(Decode(root, "message"));
+
+                    result = started with
+                    {
+                        Running = false,
+                        Ok = statusId == 3,
+                        Status = statusText,
+                        Output = Trim(sb.ToString()),
+                        Time = time,
+                        At = DateTime.UtcNow,
+                    };
+                }
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException)
         {
             result = Failed(started, ex is TaskCanceledException
                 ? "The runner took too long to respond."
-                : $"Can't reach the code runner at {_http.BaseAddress}. Is Judge0 running?");
+                : $"Can't reach the code runner at {_http.BaseAddress}. Check Judge0:BaseUrl and your internet connection.");
         }
 
         _svc.FinishRun(workspaceId, result);
     }
+
+    // Judge0 status ids 1 (In Queue) and 2 (Processing) mean the result isn't ready yet.
+    private static bool IsFinished(JsonElement root) =>
+        root.TryGetProperty("status", out var st) && st.TryGetProperty("id", out var id) && id.GetInt32() > 2;
 
     private static RunInfo Failed(RunInfo started, string message) =>
         started with { Running = false, Ok = false, Status = "Runner error", Output = message, At = DateTime.UtcNow };
