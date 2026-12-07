@@ -24,9 +24,12 @@ public class WorkFile
 public record EditOp(long Version, int Start, int Delete, string Insert, string AuthorId);
 public record EditAck(bool Ok, long Version, bool Transformed, string Hash);
 public record FileSnapshot(string FileId, string Name, string Content, long Version, string Hash);
+public record RunInfo(
+    bool Running, bool Ok, string File, string Language, string By,
+    string Status, string Output, string Time, DateTime At);
 public record ChatMessage(string AuthorName, string AuthorColor, string Text, DateTime Time);
 
-public enum ChangeKind { Edit, Files, Presence, Chat }
+public enum ChangeKind { Edit, Files, Presence, Chat, Run }
 
 public record WorkspaceChange(
     string WorkspaceId, ChangeKind Kind,
@@ -40,6 +43,7 @@ public class Workspace
     public List<WorkFile> Files { get; } = new();
     public Dictionary<string, Participant> Participants { get; } = new();
     public List<ChatMessage> Chat { get; } = new();
+    public RunInfo? Run { get; set; }
     public object Lock { get; } = new();
 }
 
@@ -55,6 +59,13 @@ public class WorkspaceService
 
     private readonly ConcurrentDictionary<string, Workspace> _workspaces = new();
 
+    // Limits so one visitor can't exhaust server memory.
+    public const int MaxWorkspaces = 500;
+    public const int MaxFilesPerWorkspace = 50;
+    public const int MaxFileChars = 500_000;
+    public const int MaxNameChars = 64;
+    public const int MaxChatChars = 500;
+
     public event Action<WorkspaceChange>? Changed;
 
     // ---------- Hashing (must match wwwroot/js/editor.js) ----------
@@ -66,10 +77,13 @@ public class WorkspaceService
     }
 
     // ---------- Workspaces ----------
-    public Workspace CreateWorkspace(string name)
+    public Workspace? CreateWorkspace(string name)
     {
-        var id = Guid.NewGuid().ToString("N")[..6];
-        var ws = new Workspace { Id = id, Name = string.IsNullOrWhiteSpace(name) ? $"workspace-{id}" : name.Trim() };
+        if (_workspaces.Count >= MaxWorkspaces) return null;
+        var id = Guid.NewGuid().ToString("N")[..8];
+        name = (name ?? "").Trim();
+        if (name.Length > 40) name = name[..40];
+        var ws = new Workspace { Id = id, Name = name.Length == 0 ? $"workspace-{id}" : name };
         ws.Files.Add(new WorkFile
         {
             Name = "Program.cs",
@@ -77,8 +91,13 @@ public class WorkspaceService
         });
         ws.Files.Add(new WorkFile { Name = "NOTES.md", Content = "# Notes\n\n" });
         _workspaces[id] = ws;
+        Raise(new WorkspaceChange(id, ChangeKind.Files));
         return ws;
     }
+
+    // Used by the persistence layer.
+    public IEnumerable<Workspace> All() => _workspaces.Values;
+    public void Restore(Workspace ws) => _workspaces[ws.Id] = ws;
 
     public Workspace? Get(string id) =>
         _workspaces.TryGetValue(id.Trim().ToLowerInvariant(), out var ws) ? ws : null;
@@ -104,7 +123,7 @@ public class WorkspaceService
             var color = Palette.FirstOrDefault(c => !used.Contains(c)) ?? Palette[ws.Participants.Count % Palette.Length];
             p = new Participant
             {
-                Name = string.IsNullOrWhiteSpace(name) ? "anon" : name.Trim(),
+                Name = string.IsNullOrWhiteSpace(name) ? "anon" : (name.Trim().Length > 24 ? name.Trim()[..24] : name.Trim()),
                 Color = color,
                 ActiveFileId = ws.Files.FirstOrDefault()?.Id,
             };
@@ -168,10 +187,11 @@ public class WorkspaceService
     {
         var ws = Get(workspaceId);
         name = name.Trim();
-        if (ws is null || name.Length == 0) return null;
+        if (ws is null || name.Length == 0 || name.Length > MaxNameChars) return null;
         WorkFile f;
         lock (ws.Lock)
         {
+            if (ws.Files.Count >= MaxFilesPerWorkspace) return null;
             if (ws.Files.Any(x => x.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return null;
             f = new WorkFile { Name = name };
             ws.Files.Add(f);
@@ -184,7 +204,7 @@ public class WorkspaceService
     {
         var ws = Get(workspaceId);
         newName = newName.Trim();
-        if (ws is null || newName.Length == 0) return false;
+        if (ws is null || newName.Length == 0 || newName.Length > MaxNameChars) return false;
         lock (ws.Lock)
         {
             var f = ws.Files.FirstOrDefault(x => x.Id == fileId);
@@ -267,6 +287,10 @@ public class WorkspaceService
             start = Math.Clamp(start, 0, f.Content.Length);
             delete = Math.Clamp(delete, 0, f.Content.Length - start);
 
+            // Too large: refuse; the client re-syncs and drops the edit.
+            if (f.Content.Length - delete + insert.Length > MaxFileChars)
+                return new EditAck(false, f.Version, false, "");
+
             f.Content = string.Concat(f.Content.AsSpan(0, start), insert, f.Content.AsSpan(start + delete));
             f.Version++;
             op = new EditOp(f.Version, start, delete, insert, authorId);
@@ -284,6 +308,7 @@ public class WorkspaceService
     {
         var ws = Get(workspaceId);
         text = text.Trim();
+        if (text.Length > MaxChatChars) text = text[..MaxChatChars];
         if (ws is null || text.Length == 0) return;
         lock (ws.Lock)
         {
@@ -299,6 +324,31 @@ public class WorkspaceService
         var ws = Get(workspaceId);
         if (ws is null) return new();
         lock (ws.Lock) return ws.Chat.ToList();
+    }
+
+    // ---------- Shared run output ----------
+    public RunInfo? GetRun(string workspaceId) => Get(workspaceId)?.Run;
+
+    /// <summary>Starts a run unless one is already in progress in this workspace.</summary>
+    public bool TryBeginRun(string workspaceId, RunInfo info)
+    {
+        var ws = Get(workspaceId);
+        if (ws is null) return false;
+        lock (ws.Lock)
+        {
+            if (ws.Run is { Running: true }) return false;
+            ws.Run = info;
+        }
+        Raise(new WorkspaceChange(ws.Id, ChangeKind.Run));
+        return true;
+    }
+
+    public void FinishRun(string workspaceId, RunInfo info)
+    {
+        var ws = Get(workspaceId);
+        if (ws is null) return;
+        lock (ws.Lock) ws.Run = info;
+        Raise(new WorkspaceChange(ws.Id, ChangeKind.Run));
     }
 
     private void Raise(WorkspaceChange change) => Changed?.Invoke(change);
