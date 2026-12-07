@@ -1,5 +1,30 @@
 # Deploying CollabWorkspace
 
+## Quickest option: free, no credit card (Render + Supabase)
+
+Run now works without any server of your own. By default the app sends code to the free public Judge0 runner at `https://ce.judge0.com` (no key needed), so you can host on a normal free app host.
+
+1. **Put the project on GitHub** (you already have it at `Veneerick/CollabWorkspace`). Commit and push these changes.
+2. **Supabase (free, optional but recommended):** create a project, click **Connect**, copy the **Session pooler** details and build the connection string described in step 3 further down. Without it, workspaces are lost whenever the free host restarts.
+3. **Render:** sign up at render.com with GitHub (no card needed), then **New > Web Service**, pick the repo, and set:
+   - Language/Runtime: **Docker** (it finds the `Dockerfile`)
+   - Instance type: **Free**
+   - Environment variables:
+     - `ConnectionStrings__Supabase` = your Supabase string (skip to keep data in memory only)
+     - `Judge0__BaseUrl` = `https://ce.judge0.com` (optional, this is already the default)
+   - Health check path: `/healthz`
+4. Click **Deploy**. The first build takes several minutes. Your site is then at `https://<name>.onrender.com`.
+
+Things to know about this setup:
+
+- Render's free service **sleeps after 15 minutes without traffic** and takes about a minute to wake up. Saved data survives through Supabase.
+- Run the **single instance** only (the free plan does this).
+- The public Judge0 runner is shared and rate limited, and has no uptime promise. Code people run is sent to that third party, so don't put secrets in files. For heavier or private use, self-host Judge0 on a VPS (the rest of this guide) and set `Judge0__BaseUrl` to it.
+
+---
+
+## Full setup on your own server (VPS)
+
 This puts the whole app online at your own domain, with HTTPS, saved data, and the Run button working.
 
 ## What you're deploying
