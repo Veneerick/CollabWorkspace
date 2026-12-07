@@ -1,0 +1,64 @@
+# Self-hosted Judge0 for running code. Start with:
+#   docker compose -f docker-compose.judge0.yml up -d
+# The app expects it at http://localhost:2358 (override with Judge0:BaseUrl).
+#
+# Judge0 1.13.x needs cgroup v1. On hosts using cgroup v2 (most recent Linux distros),
+# add  systemd.unified_cgroup_hierarchy=0  to the kernel command line and reboot.
+# Docker Desktop on Windows/macOS may not work; use Linux or WSL2 with cgroup v1.
+#
+# Keep port 2358 bound to localhost. Never expose Judge0 to the internet.
+
+x-judge0-env: &judge0-env
+  RAILS_ENV: production
+  SECRET_KEY_BASE: change-me-to-a-long-random-string
+  REDIS_HOST: redis
+  REDIS_PASSWORD: change-me-redis
+  POSTGRES_HOST: db
+  POSTGRES_DB: judge0
+  POSTGRES_USER: judge0
+  POSTGRES_PASSWORD: change-me-db
+  ENABLE_WAIT_RESULT: "true"
+  ALLOW_ENABLE_NETWORK_FROM_REQUEST: "false"
+  ENABLE_NETWORK: "false"
+  CPU_TIME_LIMIT: "5"
+  MAX_CPU_TIME_LIMIT: "10"
+  MEMORY_LIMIT: "256000"
+  MAX_MEMORY_LIMIT: "512000"
+
+services:
+  server:
+    image: judge0/judge0:1.13.1
+    ports:
+      - "127.0.0.1:2358:2358"
+    privileged: true
+    environment: *judge0-env
+    depends_on: [db, redis]
+    restart: unless-stopped
+
+  worker:
+    image: judge0/judge0:1.13.1
+    command: ["./scripts/workers"]
+    privileged: true
+    environment: *judge0-env
+    depends_on: [db, redis]
+    restart: unless-stopped
+
+  db:
+    image: postgres:16.2
+    environment:
+      POSTGRES_DB: judge0
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: change-me-db
+    volumes:
+      - judge0-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.2.4
+    command: ["bash", "-c", 'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: change-me-redis
+    restart: unless-stopped
+
+volumes:
+  judge0-data:
