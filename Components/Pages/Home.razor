@@ -1,9 +1,10 @@
 @page "/"
-@implements IDisposable
+@implements IAsyncDisposable
 @inject WorkspaceService Svc
 @inject NavigationManager Nav
+@inject IJSRuntime JS
 
-<PageTitle>Workspaces</PageTitle>
+<PageTitle>collab</PageTitle>
 
 <header class="flex items-center h-10 px-4 border-b border-neutral-800 bg-neutral-900 shrink-0">
     <span class="font-semibold tracking-tight">collab</span>
@@ -13,110 +14,125 @@
     <div class="max-w-3xl mx-auto p-6 space-y-8">
 
         <section class="space-y-2">
-            <label class="block text-xs uppercase text-neutral-500">Your name</label>
-            <input @bind="name" @bind:event="oninput" maxlength="24" placeholder="e.g. alex"
+            <label for="name" class="block text-xs uppercase text-neutral-500">Your name</label>
+            <input id="name" @ref="nameInput" @bind="name" @bind:event="oninput" maxlength="24" placeholder="e.g. alex"
                    class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400" />
         </section>
 
         <section class="grid grid-cols-1 sm:grid-cols-2 gap-6">
             <form @onsubmit="Create" @onsubmit:preventDefault class="space-y-2">
-                <label class="block text-xs uppercase text-neutral-500">New workspace</label>
-                <input @bind="newName" @bind:event="oninput" maxlength="40" placeholder="workspace name"
+                <label for="new" class="block text-xs uppercase text-neutral-500">New workspace</label>
+                <input id="new" @bind="newName" @bind:event="oninput" maxlength="40" placeholder="workspace name"
                        class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400" />
                 <button type="submit" disabled="@(!NameOk)"
                         class="w-full border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
                     Create
                 </button>
+                @if (!string.IsNullOrEmpty(createError))
+                {
+                    <p class="text-red-400 text-xs">@createError</p>
+                }
             </form>
 
             <form @onsubmit="JoinByCode" @onsubmit:preventDefault class="space-y-2">
-                <label class="block text-xs uppercase text-neutral-500">Join by code</label>
-                <input @bind="code" @bind:event="oninput" maxlength="12" placeholder="6-character code"
+                <label for="code" class="block text-xs uppercase text-neutral-500">Join with a code</label>
+                <input id="code" @bind="code" @bind:event="oninput" maxlength="40" placeholder="workspace code"
                        class="w-full bg-neutral-900 border border-neutral-700 px-3 py-2 outline-none focus:border-neutral-400 font-mono" />
                 <button type="submit" disabled="@(!NameOk || string.IsNullOrWhiteSpace(code))"
                         class="w-full border border-neutral-600 px-3 py-2 hover:bg-neutral-800 disabled:opacity-40 disabled:hover:bg-transparent">
                     Join
                 </button>
-                @if (!string.IsNullOrEmpty(error))
+                @if (!string.IsNullOrEmpty(joinError))
                 {
-                    <p class="text-red-400 text-xs">@error</p>
+                    <p class="text-red-400 text-xs">@joinError</p>
                 }
             </form>
         </section>
 
-        <section>
-            <h2 class="text-xs uppercase text-neutral-500 mb-2">Open workspaces</h2>
-            @if (list.Count == 0)
-            {
-                <p class="text-neutral-500">None yet.</p>
-            }
-            else
-            {
-                <table class="w-full border border-neutral-800">
-                    <thead class="bg-neutral-900 text-neutral-500 text-xs uppercase">
-                        <tr>
-                            <th class="text-left font-normal px-3 py-2">Name</th>
-                            <th class="text-left font-normal px-3 py-2">Code</th>
-                            <th class="text-right font-normal px-3 py-2">Files</th>
-                            <th class="text-right font-normal px-3 py-2">Online</th>
-                            <th class="w-16"></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var w in list)
-                        {
-                            <tr class="border-t border-neutral-800">
-                                <td class="px-3 py-2">@w.Name</td>
-                                <td class="px-3 py-2 font-mono text-neutral-400">@w.Id</td>
-                                <td class="px-3 py-2 text-right">@w.Files</td>
-                                <td class="px-3 py-2 text-right">@w.Online</td>
-                                <td class="px-3 py-2 text-right">
-                                    <button disabled="@(!NameOk)" @onclick="() => Open(w.Id)"
-                                            class="underline disabled:opacity-40 disabled:no-underline">open</button>
-                                </td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            }
-        </section>
+        @if (recent.Count > 0)
+        {
+            <section>
+                <h2 class="text-xs uppercase text-neutral-500 mb-2">Recent on this device</h2>
+                <ul class="border border-neutral-800">
+                    @foreach (var r in recent)
+                    {
+                        <li class="flex items-center gap-4 px-3 py-2 border-t border-neutral-800 first:border-t-0">
+                            <span class="flex-1 truncate">@r.Name</span>
+                            <span class="font-mono text-neutral-500 text-xs">@r.Id</span>
+                            <button disabled="@(!NameOk)" @onclick="() => Open(r.Id)"
+                                    class="underline disabled:opacity-40 disabled:no-underline">open</button>
+                            <button @onclick="() => Forget(r.Id)" class="text-neutral-500 hover:text-neutral-200">forget</button>
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
     </div>
 </main>
 
 @code {
-    private string name = "", newName = "", code = "", error = "";
-    private IReadOnlyList<WorkspaceSummary> list = Array.Empty<WorkspaceSummary>();
+    public record RecentEntry(string Id, string Name);
+
+    private string name = "", newName = "", code = "", createError = "", joinError = "";
+    private List<RecentEntry> recent = new();
+    private ElementReference nameInput;
+    private IJSObjectReference? store;
 
     private bool NameOk => !string.IsNullOrWhiteSpace(name);
 
-    protected override void OnInitialized()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        list = Svc.List();
-        Svc.Changed += OnChanged;
+        if (!firstRender) return;
+        try
+        {
+            store = await JS.InvokeAsync<IJSObjectReference>("import", "./js/store.js");
+            var saved = await store.InvokeAsync<string>("getName");
+            if (string.IsNullOrEmpty(name)) name = saved; // never overwrite what the user already typed
+            await LoadRecent();
+            StateHasChanged();
+            if (string.IsNullOrEmpty(name)) await nameInput.FocusAsync();
+        }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException) { }
     }
 
-    private void OnChanged(WorkspaceChange c)
+    // Only list workspaces that still exist on the server.
+    private async Task LoadRecent()
     {
-        if (c.Kind is ChangeKind.Edit or ChangeKind.Chat) return;
-        _ = InvokeAsync(() => { list = Svc.List(); StateHasChanged(); });
+        if (store is null) return;
+        var saved = await store.InvokeAsync<RecentEntry[]>("getRecent");
+        recent = saved.Where(r => Svc.Get(r.Id) is not null).ToList();
     }
 
     private void Create()
     {
+        createError = "";
         if (!NameOk) return;
         var ws = Svc.CreateWorkspace(newName);
+        if (ws is null) { createError = "The server has reached its workspace limit."; return; }
         Open(ws.Id);
     }
 
     private void JoinByCode()
     {
+        joinError = "";
         var ws = Svc.Get(code);
-        if (ws is null) { error = "No workspace with that code."; return; }
+        if (ws is null) { joinError = "No workspace with that code."; return; }
         Open(ws.Id);
     }
 
     private void Open(string id) =>
         Nav.NavigateTo($"/w/{id}?name={Uri.EscapeDataString(name.Trim())}");
 
-    public void Dispose() => Svc.Changed -= OnChanged;
+    private async Task Forget(string id)
+    {
+        if (store is null) return;
+        await store.InvokeVoidAsync("removeRecent", id);
+        await LoadRecent();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { if (store is not null) await store.DisposeAsync(); }
+        catch (Exception) { }
+    }
 }
