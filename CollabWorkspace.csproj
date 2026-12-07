@@ -6,9 +6,14 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.11" />
+  </ItemGroup>
+
   <!-- Build Tailwind CSS before compiling (skipped if node_modules is missing) -->
   <Target Name="TailwindBuild" BeforeTargets="Build" Condition="Exists('node_modules')">
     <Exec Command="npx tailwindcss -i ./Styles/input.css -o ./wwwroot/app.css --minify" />
+    <Exec Command="node scripts/copy-monaco.js" Condition="!Exists('wwwroot/lib/monaco/vs/loader.js')" />
   </Target>
 
 </Project>
