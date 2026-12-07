@@ -12,3 +12,22 @@ body { @apply bg-neutral-950 text-neutral-200 text-sm antialiased; }
   white-space: pre;
   overflow: auto;
 }
+
+/* Blazor reconnect banner: shown by the framework when the connection drops. */
+#components-reconnect-modal {
+  display: none;
+  position: fixed; top: 0; left: 0; right: 0; z-index: 1000;
+  padding: 6px 12px; text-align: center; font-size: 12px;
+  background: #422006; color: #fde68a; border-bottom: 1px solid #854d0e;
+}
+#components-reconnect-modal.components-reconnect-show,
+#components-reconnect-modal.components-reconnect-failed,
+#components-reconnect-modal.components-reconnect-rejected { display: block; }
+#components-reconnect-modal span { display: none; }
+#components-reconnect-modal.components-reconnect-show .rc-show,
+#components-reconnect-modal.components-reconnect-failed .rc-failed,
+#components-reconnect-modal.components-reconnect-rejected .rc-rejected { display: inline; }
+#components-reconnect-modal a { text-decoration: underline; }
+
+/* Quiet, square scrollbars */
+* { scrollbar-width: thin; scrollbar-color: #404040 transparent; }
