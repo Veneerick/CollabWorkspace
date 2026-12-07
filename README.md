@@ -1,6 +1,6 @@
 # CollabWorkspace
 
-**To put it online with HTTPS, saved data and the Run button, follow [DEPLOY.md](DEPLOY.md).**
+**To put it online (free option with no credit card included), follow [DEPLOY.md](DEPLOY.md).**
 
 Collaborative programming workspace. C# / Blazor Server (.NET 8) + Tailwind CSS.
 
@@ -28,6 +28,8 @@ For production use the environment variable ConnectionStrings__Supabase.
 ## Running code (Judge0)
 
 The Run button sends the current file to a Judge0 server and shows the result to everyone in the workspace.
+With no configuration it uses the free public server at https://ce.judge0.com (no key, shared and rate limited), so Run works out of the box.
+To use your own server instead, set `Judge0:BaseUrl` (see below).
 Languages by extension: .py .js .ts .cs .java .c .cpp .go .rs .rb .php .sh
 
     docker compose -f docker-compose.judge0.yml up -d
