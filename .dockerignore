@@ -1,0 +1,10 @@
+**/bin
+**/obj
+node_modules
+wwwroot/lib
+wwwroot/app.css
+.git
+.vs
+.vscode
+*.zip
+.env

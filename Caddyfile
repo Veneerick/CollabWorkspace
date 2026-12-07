@@ -1,0 +1,6 @@
+# Caddy gets and renews the HTTPS certificate automatically and forwards
+# WebSocket traffic (which Blazor needs) with no extra configuration.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:8080
+}

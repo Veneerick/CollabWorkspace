@@ -1,0 +1,85 @@
+# Production stack: HTTPS proxy + app + Judge0 (code runner). See DEPLOY.md.
+#   cp .env.example .env   (then edit it)
+#   docker compose up -d --build
+
+x-judge0-env: &judge0-env
+  RAILS_ENV: production
+  SECRET_KEY_BASE: ${JUDGE0_SECRET:?set JUDGE0_SECRET in .env}
+  REDIS_HOST: redis
+  REDIS_PASSWORD: ${JUDGE0_REDIS_PASSWORD:?set JUDGE0_REDIS_PASSWORD in .env}
+  POSTGRES_HOST: db
+  POSTGRES_DB: judge0
+  POSTGRES_USER: judge0
+  POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:?set JUDGE0_DB_PASSWORD in .env}
+  ENABLE_WAIT_RESULT: "true"
+  ENABLE_NETWORK: "false"
+  ALLOW_ENABLE_NETWORK_FROM_REQUEST: "false"
+  CPU_TIME_LIMIT: "5"
+  MAX_CPU_TIME_LIMIT: "10"
+  MEMORY_LIMIT: "256000"
+  MAX_MEMORY_LIMIT: "512000"
+  MAX_QUEUE_SIZE: "50"
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Supabase: ${SUPABASE_CONNECTION:-}
+      Judge0__BaseUrl: http://judge0:2358
+      Judge0__Enabled: ${RUN_CODE:-true}
+    depends_on: [judge0]
+
+  # Judge0 is only reachable from inside this compose network. Do not publish its port.
+  judge0:
+    image: judge0/judge0:1.13.1
+    privileged: true
+    restart: unless-stopped
+    environment: *judge0-env
+    depends_on: [db, redis]
+
+  judge0-worker:
+    image: judge0/judge0:1.13.1
+    command: ["./scripts/workers"]
+    privileged: true
+    restart: unless-stopped
+    environment: *judge0-env
+    depends_on: [db, redis]
+
+  db:
+    image: postgres:16.2
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: judge0
+      POSTGRES_USER: judge0
+      POSTGRES_PASSWORD: ${JUDGE0_DB_PASSWORD:?set JUDGE0_DB_PASSWORD in .env}
+    volumes:
+      - judge0-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7.2.4
+    restart: unless-stopped
+    command: ["bash", "-c", 'docker-entrypoint.sh --appendonly no --requirepass "$$REDIS_PASSWORD"']
+    environment:
+      REDIS_PASSWORD: ${JUDGE0_REDIS_PASSWORD:?set JUDGE0_REDIS_PASSWORD in .env}
+
+volumes:
+  caddy-data:
+  caddy-config:
+  judge0-data:
